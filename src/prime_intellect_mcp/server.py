@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import time
 from typing import Any
 
@@ -28,6 +29,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from . import __version__
+from .autoterm import AutotermError, install_watchdog
 from .client import (
     Clients,
     ConfigError,
@@ -63,9 +65,17 @@ This server lets you rent GPU pods on demand. Important rules:
    The user must have run `prime config set-ssh-key-path` once locally so the
    pod has their public key.
 
-5. ALWAYS terminate pods you created (pod_terminate) when work is done. Idle
-   pods accumulate hourly charges. If you ever lose track, call pod_check_runaway
-   at session start.
+5. Every pod shuts itself down. pod_create waits for SSH and installs a watchdog
+   on the pod that wipes the paths in `wipe_paths` and terminates the pod through
+   the API at the hard deadline (max_lifetime_hours) or as soon as
+   `~/.autoterm/done` exists, whichever comes first. End every job script with
+   `touch ~/.autoterm/done`; add more paths to wipe with
+   `echo <path> >> ~/.autoterm/wipe`. This runs on the pod, so it holds even if
+   this machine sleeps or the session ends. If the watchdog cannot be installed,
+   pod_create terminates the pod and fails.
+
+6. Still terminate pods yourself (pod_terminate) the moment work is done, and
+   call pod_check_runaway at session start if you may have lost track.
 """
 
 mcp: FastMCP = FastMCP(
@@ -290,7 +300,8 @@ async def pod_create(
     name: str = Field(..., description="Human-readable pod name."),
     max_lifetime_hours: int = Field(
         default=8,
-        description="Soft budget cap: hourly_usd × this must fit under PRIME_MAX_TOTAL_USD.",
+        description="Hard limit: the on-pod watchdog terminates the pod this many hours after "
+                    "creation. hourly_usd × this must also fit under PRIME_MAX_TOTAL_USD.",
     ),
     confirm: bool = Field(
         default=False,
@@ -299,6 +310,16 @@ async def pod_create(
     env_vars: dict[str, str] | None = Field(
         default=None,
         description="Optional env vars to inject into the pod.",
+    ),
+    wipe_paths: list[str] | None = Field(
+        default=None,
+        description="Paths on the pod (~ allowed) the watchdog deletes before it terminates the "
+                    "pod, e.g. uploaded data. More can be added later to ~/.autoterm/wipe.",
+    ),
+    ssh_timeout_s: int = Field(
+        default=1080,
+        description="Max seconds to wait for SSH to install the watchdog; on timeout the pod is "
+                    "terminated.",
     ),
 ) -> dict[str, Any]:
     """Provision a Prime Intellect GPU pod (or preview the provisioning).
@@ -313,7 +334,9 @@ async def pod_create(
       - estimated total ≤ wallet balance
 
     On success, the pod is recorded in local state.json so pod_check_runaway can
-    warn about overdue pods later.
+    warn about overdue pods later, and the call blocks until SSH is up and the
+    on-pod watchdog (see ``autoterm``) is running. If SSH does not come up within
+    ssh_timeout_s or the watchdog fails to start, the pod is terminated.
     """
     if max_lifetime_hours < 1:
         raise ToolError("max_lifetime_hours must be ≥ 1.")
@@ -402,7 +425,45 @@ async def pod_create(
         hourly_usd=hourly,
         max_lifetime_hours=max_lifetime_hours,
     )
-    return pod.model_dump()
+
+    deadline = int(time.time() + max_lifetime_hours * 3600)
+    try:
+        ssh = await _wait_for_ssh(clients, pod.id, ssh_timeout_s)
+        await asyncio.to_thread(
+            install_watchdog, ssh, pod_id=pod.id, deadline_unix=deadline,
+            api_key=os.environ["PRIME_API_KEY"], wipe_paths=wipe_paths or [],
+        )
+    except (AutotermError, ToolError) as exc:
+        with contextlib.suppress(Exception):
+            clients.pods.delete(pod.id)
+        record_terminated(pod.id)
+        append_audit("autoterm_failed_terminated", pod_id=pod.id, error=str(exc))
+        raise ToolError(
+            f"Pod {pod.id} was terminated because its auto-termination watchdog could not be "
+            f"installed: {exc}"
+        ) from exc
+    append_audit("autoterm_installed", pod_id=pod.id, deadline_unix=deadline)
+    result = pod.model_dump()
+    result["ssh_connection"] = ssh
+    result["auto_terminate"] = {
+        "deadline_unix": deadline,
+        "wipe_paths": wipe_paths or [],
+        "done_marker": "~/.autoterm/done",
+    }
+    return result
+
+
+async def _wait_for_ssh(clients: Clients, pod_id: str, timeout_s: int) -> str:
+    """Poll the pod until it reports an SSH connection string."""
+    deadline = time.time() + max(0, timeout_s)
+    while True:
+        statuses = clients.pods.get_status([pod_id])
+        ssh = normalise_ssh(statuses[0].ssh_connection) if statuses else None
+        if ssh:
+            return ssh
+        if time.time() > deadline:
+            raise ToolError(f"no SSH on pod {pod_id} after {timeout_s}s")
+        await asyncio.sleep(5)
 
 
 @mcp.tool

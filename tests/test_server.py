@@ -132,6 +132,41 @@ async def test_pod_create_with_confirm_provisions(mcp_client, fake_clients):
     assert sent["pod"]["gpuType"] == "T4"
 
 
+async def test_pod_create_installs_watchdog(mcp_client, fake_clients):
+    quote = _payload(await mcp_client.call_tool(
+        "pod_quote",
+        {"gpu_type": "T4", "gpu_count": 1, "disk_size_gb": 50, "vcpus": 4, "memory_gb": 16},
+    ))
+    data = _payload(await mcp_client.call_tool(
+        "pod_create",
+        {"quote_token": quote["quote_token"], "name": "my-pod", "max_lifetime_hours": 2,
+         "confirm": True, "wipe_paths": ["~/data"]},
+    ))
+    kwargs = fake_clients.install_watchdog.call_args.kwargs
+    assert fake_clients.install_watchdog.call_args.args[0] == "root@1.2.3.4 -p 22"
+    assert kwargs["pod_id"] == "pod-abc"
+    assert kwargs["wipe_paths"] == ["~/data"]
+    assert data["auto_terminate"]["deadline_unix"] == kwargs["deadline_unix"]
+    fake_clients.pods.delete.assert_not_called()
+
+
+async def test_pod_create_terminates_pod_when_watchdog_fails(mcp_client, fake_clients):
+    from prime_intellect_mcp.autoterm import AutotermError
+
+    fake_clients.install_watchdog.side_effect = AutotermError("ssh refused")
+    quote = _payload(await mcp_client.call_tool(
+        "pod_quote",
+        {"gpu_type": "T4", "gpu_count": 1, "disk_size_gb": 50, "vcpus": 4, "memory_gb": 16},
+    ))
+    with pytest.raises(Exception, match="was terminated"):
+        await mcp_client.call_tool(
+            "pod_create",
+            {"quote_token": quote["quote_token"], "name": "my-pod",
+             "max_lifetime_hours": 1, "confirm": True},
+        )
+    fake_clients.pods.delete.assert_called_once_with("pod-abc")
+
+
 async def test_pod_create_blocks_above_hourly_cap(mcp_client, fake_clients, low_caps):
     # Default fixture has H100 at $2.99/hr; cap is $1/hr.
     quote = _payload(await mcp_client.call_tool(

@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+### Added
+- Server-side auto-termination. `pod_create` waits for SSH and installs a
+  watchdog on the pod (`autoterm.py`) that deletes the paths in `wipe_paths`
+  and terminates the pod through the API at the hard deadline
+  (`max_lifetime_hours`) or once `~/.autoterm/done` exists. It runs on the pod,
+  so a pod no longer depends on the creating machine staying online. If SSH
+  does not come up within `ssh_timeout_s` or the watchdog fails to start, the
+  pod is terminated and `pod_create` fails.
+
 ## [0.1.0] - Unreleased
 
 ### Added

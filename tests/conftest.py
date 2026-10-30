@@ -157,6 +157,10 @@ def fake_clients(monkeypatch, gpu_h100, gpu_t4_cheap):
     fake.pods.delete.return_value = None
 
     monkeypatch.setattr(server_module, "_clients", fake)
+    # pod_create installs the on-pod watchdog over SSH; the fake records the call instead.
+    monkeypatch.setenv("PRIME_API_KEY", "test-key")
+    fake.install_watchdog = MagicMock(return_value=None)
+    monkeypatch.setattr(server_module, "install_watchdog", fake.install_watchdog)
     return fake
 
 
