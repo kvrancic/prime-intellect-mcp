@@ -64,7 +64,7 @@ def ssh_key_path() -> str:
     cfg = Path.home() / ".prime" / "config.json"
     if cfg.exists():
         path = json.loads(cfg.read_text()).get("ssh_key_path")
-        if path:
+        if isinstance(path, str) and path:
             return os.path.expanduser(path)
     return os.path.expanduser("~/.ssh/id_ed25519")
 
