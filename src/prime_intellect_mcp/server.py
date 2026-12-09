@@ -35,6 +35,8 @@ from .client import (
     ConfigError,
     build_pod_config,
     cheapest_match,
+    fetch_availability,
+    fetch_gpu_types,
     make_clients,
     normalise_ssh,
     price_per_hour,
@@ -132,7 +134,7 @@ async def list_gpu_types() -> list[str]:
     """
     clients = await get_clients()
     try:
-        return clients.availability.get_available_gpu_types()
+        return fetch_gpu_types(clients.api)
     except Exception as e:
         raise _err(e) from e
 
@@ -160,8 +162,8 @@ async def list_availability(
     """
     clients = await get_clients()
     try:
-        result = clients.availability.get(
-            regions=regions, gpu_count=gpu_count, gpu_type=gpu_type
+        result = fetch_availability(
+            clients.api, regions=regions, gpu_count=gpu_count, gpu_type=gpu_type
         )
     except Exception as e:
         raise _err(e) from e
@@ -209,7 +211,7 @@ async def pod_quote(
     """
     clients = await get_clients()
     try:
-        availability = clients.availability.get(gpu_type=gpu_type, gpu_count=gpu_count)
+        availability = fetch_availability(clients.api, gpu_type=gpu_type, gpu_count=gpu_count)
     except Exception as e:
         raise _err(e) from e
 

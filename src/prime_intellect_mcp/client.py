@@ -60,6 +60,55 @@ def make_clients() -> Clients:
     )
 
 
+AVAILABILITY_PAGE_SIZE = 100
+
+
+def _fetch_all_pages(api: APIClient, endpoint: str, params: dict[str, Any]) -> list[Any]:
+    """Page through an availability endpoint, raising on any failed request.
+
+    The SDK's AvailabilityClient.get prints a failed page to the console and
+    returns what it has so far, so an API error looks like "nothing available".
+    Here an error stays an error."""
+    page, items = 1, []
+    while True:
+        response = api.get(
+            endpoint, params={**params, "page": page, "page_size": AVAILABILITY_PAGE_SIZE}
+        )
+        batch = response.get("items", [])
+        items.extend(batch)
+        total = response.get("totalCount", len(items))
+        if len(items) >= total or not batch:
+            return items
+        page += 1
+
+
+def fetch_availability(
+    api: APIClient,
+    *,
+    regions: list[str] | None = None,
+    gpu_count: int | None = None,
+    gpu_type: str | None = None,
+) -> dict[str, list[GPUAvailability]]:
+    """Single-node and multi-node availability, grouped by GPU type."""
+    params: dict[str, Any] = {}
+    if regions:
+        params["regions"] = regions
+    if gpu_count:
+        params["gpu_count"] = str(gpu_count)
+    if gpu_type:
+        params["gpu_type"] = gpu_type
+    combined: dict[str, list[GPUAvailability]] = {}
+    for endpoint in ("/availability/gpus", "/availability/multi-node"):
+        for row in _fetch_all_pages(api, endpoint, params):
+            combined.setdefault(row["gpuType"], []).append(GPUAvailability.model_validate(row))
+    return combined
+
+
+def fetch_gpu_types(api: APIClient) -> list[str]:
+    """GPU types Prime Intellect lists in its availability summary."""
+    return list(api.get("/availability/gpu-summary").keys())
+
+
 def price_per_hour(prices: Prices) -> float | None:
     """Mirror of Prices.price (community wins over on-demand) but tolerant of None."""
     if prices.community_price is not None:
@@ -191,6 +240,8 @@ __all__ = [
     "Wallet",
     "build_pod_config",
     "cheapest_match",
+    "fetch_availability",
+    "fetch_gpu_types",
     "make_clients",
     "normalise_ssh",
     "price_per_hour",

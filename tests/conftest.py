@@ -148,6 +148,27 @@ def fake_clients(monkeypatch, gpu_h100, gpu_t4_cheap):
     }
     fake.availability.get_available_gpu_types.return_value = ["H100_80GB", "T4"]
 
+    def api_get(endpoint: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        # The server pages the raw availability endpoints itself; serve them from
+        # the same per-test data the availability mock holds.
+        params = params or {}
+        if endpoint == "/availability/gpu-summary":
+            return {t: {} for t in fake.availability.get_available_gpu_types.return_value}
+        if endpoint == "/availability/multi-node":
+            return {"items": [], "totalCount": 0}
+        if endpoint == "/availability/gpus":
+            wanted = params.get("gpu_type")
+            rows = [
+                row.model_dump(by_alias=True)
+                for gpu_type, gpus in fake.availability.get.return_value.items()
+                if wanted in (None, gpu_type)
+                for row in gpus
+            ]
+            return {"items": rows, "totalCount": len(rows)}
+        raise AssertionError(f"unexpected endpoint {endpoint}")
+
+    fake.api.get.side_effect = api_get
+
     fake.wallet.get.return_value = _make_wallet(50.0)
 
     fake.pods.create.return_value = _make_pod()

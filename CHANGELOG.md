@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - Unreleased
+
+### Changed
+- Built on Prime Intellect's current SDK (`prime` 0.33) and FastMCP 4.
+  Python 3.11 or newer is required, because the current SDK requires it.
+
+### Fixed
+- Availability errors are reported. `list_availability`, `list_gpu_types` and
+  `pod_quote` page through Prime Intellect's availability endpoints directly
+  and raise on a failed request. The SDK's own availability client prints a
+  failed page to the console and returns what it has, so an API error looked
+  like "no GPUs available" and every quote failed with "No available pod
+  matches".
+
 ## [0.2.0] - Unreleased
 
 ### Added

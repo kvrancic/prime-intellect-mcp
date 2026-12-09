@@ -51,6 +51,16 @@ async def test_list_gpu_types(mcp_client):
     assert "H100_80GB" in data
 
 
+async def test_availability_error_is_reported(mcp_client, fake_clients):
+    """A failed availability request surfaces as a tool error, never as an empty list."""
+    from fastmcp.exceptions import ToolError
+    from prime_cli.api import APIError
+
+    fake_clients.api.get.side_effect = APIError("HTTP 400: bad gpu_type filter")
+    with pytest.raises(ToolError, match="bad gpu_type filter"):
+        await mcp_client.call_tool("list_availability", {"gpu_type": "H100_80GB"})
+
+
 async def test_get_wallet_balance(mcp_client):
     res = await mcp_client.call_tool("get_wallet_balance", {})
     data = _payload(res)
